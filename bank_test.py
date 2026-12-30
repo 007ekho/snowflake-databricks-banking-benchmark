@@ -1,0 +1,222 @@
+import csv, os, statistics, sys, time
+from concurrent.futures import ThreadPoolExecutor
+from dotenv import load_dotenv
+load_dotenv()
+# ---------- Settings: keep these the same for both platforms ----------
+DAYS = 100                  # days of bank history
+ROWS_PER_DAY = 1_000_000   # 100 days x 1 million = 100 million transactions
+ACCOUNTS = 200_000
+USERS = 10                  # dashboard users at the same time
+RUNS = 3                    # repeat everything and use the middle result
+
+# US list price per running hour. Change these to match your accounts.
+HOURLY = {
+    "snowflake": 1.35 * 3.00,   # X-Small Gen2 credits x Enterprise price
+    "databricks": 4 * 0.70,     # 2X-Small DBUs x Serverless SQL price
+}
+
+# ---------- Connections ----------
+def connect(platform):
+    if platform == "snowflake":
+        import snowflake.connector
+        con = snowflake.connector.connect(
+            account=os.environ["SF_ACCOUNT"], user=os.environ["SF_USER"],
+            private_key_file=os.environ["SF_KEY_FILE"], role="SYSADMIN")
+        start = [
+            """CREATE WAREHOUSE IF NOT EXISTS bank_wh WAREHOUSE_SIZE = 'XSMALL'
+               GENERATION = '2' AUTO_SUSPEND = 60 INITIALLY_SUSPENDED = TRUE""",
+            "CREATE DATABASE IF NOT EXISTS bank_bench",
+            "USE WAREHOUSE bank_wh",
+            "USE SCHEMA bank_bench.public",
+            "ALTER SESSION SET USE_CACHED_RESULT = FALSE"]
+    else:
+        from databricks import sql
+        con = sql.connect(
+            server_hostname=os.environ["DBX_HOST"], http_path=os.environ["DBX_PATH"],
+            access_token=os.environ["DBX_TOKEN"])
+        start = [
+            "CREATE SCHEMA IF NOT EXISTS workspace.bank_bench",
+            "USE CATALOG workspace",
+            "USE SCHEMA bank_bench",
+            "SET use_cached_result = false"]
+    for statement in start:
+        con.cursor().execute(statement)
+    return con
+
+def run(con, query):
+    cur = con.cursor()
+    cur.execute(query)
+    return cur.fetchall()
+
+# ---------- Fake bank data: same formulas, so same rows on both ----------
+def numbers(platform, n):
+    if platform == "snowflake":
+        return f"""(SELECT ROW_NUMBER() OVER (ORDER BY SEQ4()) - 1 AS id
+                    FROM TABLE(GENERATOR(ROWCOUNT => {n})))"""
+    return f"(SELECT id FROM range({n}))"
+
+def fake_transactions(source):
+    return f"""
+SELECT txn_id,
+       MOD(txn_id * 7919, {ACCOUNTS}) AS account_id,
+       DATEADD(day, day_no, DATE '2026-01-01') AS txn_date,
+       CAST(MOD(txn_id * 104729, 999983) / 100 AS DECIMAL(12,2)) AS amount,
+       CASE MOD(txn_id, 7) WHEN 0 THEN 'SALARY' WHEN 1 THEN 'TRANSFER_IN'
+            WHEN 2 THEN 'CARD' WHEN 3 THEN 'CASH' WHEN 4 THEN 'BILL'
+            WHEN 5 THEN 'TRANSFER_OUT' ELSE 'FEE' END AS txn_type,
+       CASE WHEN MOD(txn_id, 97) = 0 THEN 'FAILED' ELSE 'POSTED' END AS status
+FROM ({source}) s"""
+
+def setup(platform):
+    con = connect(platform)
+    print("Creating accounts...")
+    run(con, f"""
+CREATE OR REPLACE TABLE accounts AS
+SELECT id AS account_id,
+       CASE MOD(id, 5) WHEN 0 THEN 'Manchester' WHEN 1 THEN 'Lagos'
+            WHEN 2 THEN 'Mumbai' WHEN 3 THEN 'Sao Paulo' ELSE 'Warsaw' END AS branch,
+       CASE MOD(id, 3) WHEN 0 THEN 'CURRENT' WHEN 1 THEN 'SAVINGS'
+            ELSE 'BUSINESS' END AS account_type
+FROM {numbers(platform, ACCOUNTS)} n""")
+
+    print("Creating transaction history...")
+    run(con, "CREATE OR REPLACE TABLE raw_transactions AS" + fake_transactions(f"""
+    SELECT d.id * {ROWS_PER_DAY} + n.id AS txn_id, CAST(d.id AS INT) AS day_no
+    FROM {numbers(platform, DAYS)} d
+    CROSS JOIN {numbers(platform, ROWS_PER_DAY)} n"""))
+
+    # One day of changes: 10% correct old transactions, 90% are new
+    print("Creating the next day's transactions...")
+    first_id = DAYS * ROWS_PER_DAY - ROWS_PER_DAY // 10
+    run(con, "CREATE OR REPLACE TABLE new_transactions AS" + fake_transactions(f"""
+    SELECT {first_id} + n.id AS txn_id,
+           CASE WHEN n.id < {ROWS_PER_DAY // 10} THEN {DAYS - 1} ELSE {DAYS} END AS day_no
+    FROM {numbers(platform, ROWS_PER_DAY)} n"""))
+    run(con, "UPDATE new_transactions SET amount = amount + 1")
+    print("Rows, total amount:", *run(con, "SELECT COUNT(*), SUM(amount) FROM raw_transactions")[0])
+
+# ---------- Test 1: overnight batch ----------
+BATCH = ["""
+CREATE OR REPLACE TABLE transactions AS
+SELECT t.txn_id, t.account_id, t.txn_date, t.amount, t.txn_type, t.status,
+       a.branch, a.account_type
+FROM raw_transactions t
+JOIN accounts a ON t.account_id = a.account_id""", """
+CREATE OR REPLACE TABLE daily_balance AS
+SELECT account_id, branch, txn_date, day_total, txn_count,
+       SUM(day_total) OVER (PARTITION BY account_id ORDER BY txn_date
+           ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running_balance
+FROM (
+    SELECT account_id, branch, txn_date, COUNT(*) AS txn_count,
+           SUM(CASE WHEN txn_type IN ('SALARY', 'TRANSFER_IN')
+                    THEN amount ELSE -amount END) AS day_total
+    FROM transactions
+    WHERE status = 'POSTED'
+    GROUP BY account_id, branch, txn_date
+) d"""]
+
+# ---------- Test 2: daily update ----------
+DAILY_UPDATE = ["""
+MERGE INTO transactions t
+USING (
+    SELECT n.txn_id, n.account_id, n.txn_date, n.amount, n.txn_type, n.status,
+           a.branch, a.account_type
+    FROM new_transactions n
+    JOIN accounts a ON n.account_id = a.account_id
+) s
+ON t.txn_id = s.txn_id
+WHEN MATCHED THEN UPDATE SET amount = s.amount, status = s.status
+WHEN NOT MATCHED THEN INSERT
+    (txn_id, account_id, txn_date, amount, txn_type, status, branch, account_type)
+    VALUES (s.txn_id, s.account_id, s.txn_date, s.amount, s.txn_type, s.status,
+            s.branch, s.account_type)"""]
+
+# ---------- Test 3: dashboards ----------
+def dashboard(user):
+    branch = ["Manchester", "Lagos", "Mumbai", "Sao Paulo", "Warsaw"][user % 5]
+    month = user % 3 + 1
+    return [f"""
+SELECT txn_date, txn_type, COUNT(*) AS txns, SUM(amount) AS total
+FROM transactions
+WHERE branch = '{branch}' AND status = 'POSTED'
+  AND txn_date >= DATE '2026-0{month}-01' AND txn_date < DATE '2026-0{month + 1}-01'
+GROUP BY txn_date, txn_type
+ORDER BY txn_date, txn_type""", f"""
+SELECT account_id, SUM(txn_count) AS txns, MIN(running_balance) AS lowest_balance
+FROM daily_balance
+WHERE branch = '{branch}'
+GROUP BY account_id
+ORDER BY lowest_balance, account_id
+LIMIT 20"""]
+
+# ---------- Run, time and compare ----------
+def timed(work):
+    start = time.perf_counter()
+    work()
+    return time.perf_counter() - start
+
+def run_all(con, queries):
+    for query in queries:
+        run(con, query)
+
+def all_users(cons):
+    with ThreadPoolExecutor(len(cons)) as pool:
+        list(pool.map(lambda u: run_all(cons[u], dashboard(u)), range(len(cons))))
+
+def test(platform):
+    cons = [connect(platform) for _ in range(USERS)]
+    con = cons[0]
+    run(con, "SELECT COUNT(*) FROM accounts")      # wake the warehouse, not timed
+    times = {"overnight_batch": [], "daily_update": [], "dashboards": []}
+    for number in range(1, RUNS + 1):
+        print(f"Run {number} of {RUNS}...")
+        times["overnight_batch"].append(timed(lambda: run_all(con, BATCH)))
+        times["daily_update"].append(timed(lambda: run_all(con, DAILY_UPDATE)))
+        times["dashboards"].append(timed(lambda: all_users(cons)))
+    print("Rows, total amount:", *run(con, "SELECT COUNT(*), SUM(amount) FROM transactions")[0])
+
+    with open(f"results_{platform}.csv", "w", newline="") as f:
+        out = csv.writer(f)
+        out.writerow(["test", "seconds", "cost_usd"])
+        for name, values in times.items():
+            seconds = statistics.median(values)
+            row = [name, round(seconds, 2), round(seconds / 3600 * HOURLY[platform], 4)]
+            out.writerow(row)
+            print(*row)
+
+def compare():
+    import plotly.graph_objects as go
+    from plotly.subplots import make_subplots
+
+    colours = {"snowflake": "#2a78d6", "databricks": "#eb6834"}
+    results = {}
+    for platform in colours:
+        with open(f"results_{platform}.csv") as f:
+            results[platform] = {r["test"]: r for r in csv.DictReader(f)}
+
+    tests = list(results["snowflake"])
+    names = [t.replace("_", " ").capitalize() for t in tests]
+    fig = make_subplots(rows=2, cols=len(tests), vertical_spacing=0.2, subplot_titles=
+                        [f"{n}: time" for n in names] + [f"{n}: estimated cost" for n in names])
+    for row, (column, label) in enumerate([("seconds", "%{y:.1f}s"),
+                                           ("cost_usd", "$%{y:.4f}")], start=1):
+        for col, test_name in enumerate(tests, start=1):
+            values = [float(results[p][test_name][column]) for p in colours]
+            fig.add_bar(x=[p.title() for p in colours], y=values, width=0.5,
+                        marker_color=list(colours.values()), texttemplate=label,
+                        textposition="outside", cliponaxis=False,
+                        hovertemplate="%{x}: " + label + "<extra></extra>",
+                        row=row, col=col)
+    fig.update_yaxes(visible=False, rangemode="tozero")
+    fig.update_layout(title="Snowflake vs Databricks: lower is better",
+                      template="plotly_white", showlegend=False, height=750,
+                      margin_t=120)
+    fig.write_html("comparison.html")
+    print("Saved comparison.html")
+
+if __name__ == "__main__":
+    action = sys.argv[1]
+    if action == "compare":
+        compare()
+    else:
+        {"setup": setup, "test": test}[action](sys.argv[2])

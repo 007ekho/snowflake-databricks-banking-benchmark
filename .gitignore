@@ -1,0 +1,16 @@
+.env
+.venv/
+__pycache__/
+*.py[cod]
+.DS_Store
+
+# Snowflake key-pair credentials
+rsa_key.p8
+rsa_key.pub
+*.p8
+*.pub
+
+# Safe example templates
+!.env.example
+!rsa_key.p8.example
+!rsa_key.pub.example
