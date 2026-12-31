@@ -1,10 +1,14 @@
-# Orchestrate benchmark execution and cross-platform validation
+# Orchestrate benchmark execution, validation and reporting
 
 import sys
 import webbrowser
-from pathlib import Path
 
-from bank_test import connect, run, setup, test, compare
+from pathlib import Path
+from uuid import uuid4
+
+from bank_test import connect, run, setup, test, compare, HOURLY
+from reporting import publish_results
+
 
 PLATFORMS = ["snowflake", "databricks"]
 
@@ -18,23 +22,30 @@ def data_total(platform):
         SELECT COUNT(*), SUM(amount)
         FROM raw_transactions
         """
+
         return tuple(run(con, query)[0])
+
     finally:
         con.close()
 
 
 # Compare validation metrics across platforms
 def compare_validation(results):
-    snowflake = results["snowflake"]
-    databricks = results["databricks"]
 
-    if len(snowflake) != len(databricks):
-        raise ValueError("Benchmark run counts do not match.")
+    snowflake = results["snowflake"]["validation"]
+    databricks = results["databricks"]["validation"]
+
+    if not snowflake or len(snowflake) != len(databricks):
+        raise ValueError("Invalid benchmark run counts.")
 
     for number, (sf, db) in enumerate(
         zip(snowflake, databricks), start=1
     ):
+
         print(f"\n--- Cross-platform validation: Run {number} ---")
+
+        if sf.keys() != db.keys():
+            raise ValueError("Validation metrics do not match.")
 
         for key in sf:
             if sf[key] != db[key]:
@@ -46,13 +57,24 @@ def compare_validation(results):
         print("Cross-platform consistency: PASS")
 
 
-# Execute benchmark
+# Execute the complete benchmark
 def main():
+
+    # Generate a shared benchmark identifier
+    benchmark_id = str(uuid4())
+
+    print(f"\nBenchmark ID: {benchmark_id}")
+
+    # Generate synthetic datasets
     for platform in PLATFORMS:
         print(f"\n=== Setup: {platform} ===")
         setup(platform)
 
-    totals = [data_total(platform) for platform in PLATFORMS]
+    # Validate initial data consistency
+    totals = [
+        data_total(platform)
+        for platform in PLATFORMS
+    ]
 
     if totals[0] != totals[1]:
         sys.exit(f"Stopped: initial data mismatch. {totals}")
@@ -61,18 +83,37 @@ def main():
 
     results = {}
 
+    # Execute workloads on both platforms
     for platform in PLATFORMS:
         print(f"\n=== Test: {platform} ===")
-        results[platform] = test(platform)
 
-    # Stop chart generation if validation fails
+        results[platform] = test(
+            platform,
+            benchmark_id
+        )
+
+    # Validate before publishing results
     compare_validation(results)
 
     print("\nAll validation checks passed.")
 
+    # Export raw and summarised results
+    for platform in PLATFORMS:
+
+        print(f"\n=== Reporting: {platform} ===")
+
+        publish_results(
+            platform,
+            results[platform]["raw_results"],
+            HOURLY[platform]
+        )
+
+    # Generate comparison charts
     compare()
 
-    webbrowser.open(Path("comparison.html").resolve().as_uri())
+    webbrowser.open(
+        Path("comparison.html").resolve().as_uri()
+    )
 
 
 if __name__ == "__main__":

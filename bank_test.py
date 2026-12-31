@@ -4,6 +4,7 @@ from dotenv import load_dotenv
 import kaleido  # for exporting plotly charts to PNG  
 from validation import validate_data  
 from contextlib import closing, ExitStack
+from datetime import datetime, timezone
 load_dotenv()
 # ---------- Settings: keep these the same for both platforms ----------
 DAYS = 100                  # days of bank history
@@ -261,11 +262,25 @@ ORDER BY lowest_balance, account_id
 LIMIT 20"""]
 
 # ---------- Run, time and compare ----------
-def timed(work):
+# Capture execution timestamp, duration and estimated cost
+def timed(work, platform, workload, run_number, benchmark_id):
+
+    timestamp = datetime.now(timezone.utc).isoformat()
+
     start = time.perf_counter()
     work()
-    return time.perf_counter() - start
+    seconds = time.perf_counter() - start
 
+    return {
+        "benchmark_id": benchmark_id,
+        "platform": platform,
+        "run_number": run_number,
+        "workload": workload,
+        "execution_timestamp": timestamp,
+        "seconds": seconds,
+        "cost_usd": round(seconds / 3600 * HOURLY[platform], 8),
+        "validation_status": "PENDING"
+    }
 def run_all(con, queries):
     for query in queries:
         run(con, query)
@@ -297,92 +312,81 @@ def all_users(cons):
 
 
 # ---------- Execute and measure benchmark workloads ----------
-def test(platform):
+# Manage benchmark connections
+def test(platform, benchmark_id):
     with ExitStack() as stack:
         cons = [
             stack.enter_context(closing(connect(platform)))
             for _ in range(USERS)
         ]
 
-        return execute_benchmark(platform, cons)
+        return execute_benchmark(platform, cons, benchmark_id)
 
 
-# Execute benchmark workloads and validation
-def execute_benchmark(platform, cons):
+# Execute workloads and retain individual results
+def execute_benchmark(platform, cons, benchmark_id):
+
     con = cons[0]
 
-    # Calculate expected rows after the MERGE
+    # Calculate expected transaction count
     expected_rows = (
-    DAYS * ROWS_PER_DAY
-    + ROWS_PER_DAY
-    - ROWS_PER_DAY // 10
+        DAYS * ROWS_PER_DAY
+        + ROWS_PER_DAY
+        - ROWS_PER_DAY // 10
     )
 
     validation_results = []
+    raw_results = []
 
-    # Wake the warehouse before measurement
+    # Wake the warehouse outside benchmark timing
     run(con, "SELECT COUNT(*) FROM accounts")
 
-    times = {
-        "overnight_batch": [],
-        "daily_update": [],
-        "balance_refresh": [],
-        "dashboards": []
-    }
-
     for number in range(1, RUNS + 1):
+
         print(f"Run {number} of {RUNS}...")
 
-        # Rebuild the original transaction baseline
-        times["overnight_batch"].append(
-            timed(lambda: run_all(con, BATCH))
-        )
+        # Define workloads in execution order
+        workloads = [
+            ("overnight_batch", lambda: run_all(con, BATCH)),
+            ("daily_update", lambda: run_all(con, DAILY_UPDATE)),
+            ("balance_refresh", lambda: run_all(con, REFRESH_BALANCES)),
+            ("dashboards", lambda: all_users(cons))
+        ]
 
-        # Apply new and corrected transactions
-        times["daily_update"].append(
-            timed(lambda: run_all(con, DAILY_UPDATE))
-        )
+        iteration_results = []
 
-        # Refresh balances independently of MERGE timing
-        times["balance_refresh"].append(
-            timed(lambda: run_all(con, REFRESH_BALANCES))
-        )
+        # Capture each workload independently
+        for name, work in workloads:
 
-        # Run dashboards against refreshed data
-        times["dashboards"].append(
-            timed(lambda: all_users(cons))
-        )
-
-        validation_results.append(
-            validate_data(con, expected_rows
-                          )
-)
-
-    print(
-        "Rows, total amount:",
-        *run(
-            con,
-            "SELECT COUNT(*), SUM(amount) FROM transactions"
-        )[0]
-    )
-
-    with open(f"results_{platform}.csv", "w", newline="") as f:
-        out = csv.writer(f)
-        out.writerow(["test", "seconds", "cost_usd"])
-
-        for name, values in times.items():
-            seconds = statistics.median(values)
-
-            row = [
+            record = timed(
+                work,
+                platform,
                 name,
-                round(seconds, 2),
-                round(seconds / 3600 * HOURLY[platform], 4)
-            ]
+                number,
+                benchmark_id
+            )
 
-            out.writerow(row)
-            print(*row)
-    return validation_results
+            iteration_results.append(record)
 
+            print(
+                f"{name}: {record['seconds']:.2f}s"
+            )
+
+        # Validate outside benchmark timing
+        validation = validate_data(con, expected_rows)
+
+        validation_results.append(validation)
+
+        # Mark locally validated executions
+        for record in iteration_results:
+            record["validation_status"] = "PASS"
+
+        raw_results.extend(iteration_results)
+
+    return {
+        "validation": validation_results,
+        "raw_results": raw_results
+    }
 
 
 
@@ -470,9 +474,24 @@ def compare():
     )
 
     print("Saved comparison.html and results_chart.png")
+# Support standalone benchmark commands
 if __name__ == "__main__":
+
+    from uuid import uuid4
+
     action = sys.argv[1]
+
     if action == "compare":
         compare()
+
+    elif action == "setup":
+        setup(sys.argv[2])
+
+    elif action == "test":
+        results = test(sys.argv[2], str(uuid4()))
+
+        print("\nStandalone validation passed.")
+        print("Run run_all.py to publish cross-platform results.")
+
     else:
-        {"setup": setup, "test": test}[action](sys.argv[2])
+        raise ValueError(f"Unknown action: {action}")
