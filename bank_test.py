@@ -25,14 +25,18 @@ ACCOUNTS = 200_000
 USERS = 10
 
 ROWS_PER_DAY = 1_000 if QUICK_TEST else 1_000_000
-RUNS = 2 if QUICK_TEST else 3
+RUNS = 2 if QUICK_TEST else 5
 
 
 
-# US list price per running hour. Change these to match your accounts.
+# AWS Ireland regional list pricing (USD).
+# Verified 31 December 2026.
+# Snowflake: Service Consumption Table 1(b) and 2(a).
+# Databricks: system.billing.list_prices.
+
 HOURLY = {
-    "snowflake": 1.35 * 3.00,   # X-Small Gen2 credits x Enterprise price
-    "databricks": 4 * 0.91,    # 2X-Small DBUs x Serverless SQL price
+    "snowflake": 1.35 * 3.90,  # Enterprise X-Small Gen2
+    "databricks": 4 * 0.91,    # Premium Serverless SQL 2X-Small
 }
 
 # ---------- Connections ----------
