@@ -1,0 +1,5 @@
+snowflake-connector-python==5.4.0
+databricks-sql-connector==4.11.0
+plotly==7.3.0
+python-dotenv==1.2.5
+kaleido==1.5.2
