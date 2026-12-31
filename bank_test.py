@@ -1,31 +1,38 @@
-import csv, os, statistics, sys, time
+# Standard library
+import csv
+import os
+import sys
+import time
+
 from concurrent.futures import ThreadPoolExecutor
-from dotenv import load_dotenv
-import kaleido  # for exporting plotly charts to PNG  
-from validation import validate_data  
 from contextlib import closing, ExitStack
 from datetime import datetime, timezone
-from statement_metrics import measure_statement 
+
+# Third-party dependencies
+from dotenv import load_dotenv
+
+# Project modules
+from validation import validate_data
+from statement_metrics import measure_statement
 load_dotenv()
 # ---------- Settings: keep these the same for both platforms ----------
-DAYS = 100                  # days of bank history
-ROWS_PER_DAY = 1_000_000   # 100 days x 1 million = 100 million transactions
-ACCOUNTS = 200_000
-USERS = 10                  # dashboard users at the same time
-RUNS = 3                    # repeat everything and use the middle result
+# Benchmark configuration
+# Set QUICK_TEST to True for small-scale validation
+QUICK_TEST = False
 
-# DAYS = 100
-# ROWS_PER_DAY = 1_000
-# ACCOUNTS = 200_000
-# USERS = 10
-# RUNS = 2
+DAYS = 100
+ACCOUNTS = 200_000
+USERS = 10
+
+ROWS_PER_DAY = 1_000 if QUICK_TEST else 1_000_000
+RUNS = 2 if QUICK_TEST else 3
 
 
 
 # US list price per running hour. Change these to match your accounts.
 HOURLY = {
     "snowflake": 1.35 * 3.00,   # X-Small Gen2 credits x Enterprise price
-    "databricks": 4 * 0.70,     # 2X-Small DBUs x Serverless SQL price
+    "databricks": 4 * 0.91,    # 2X-Small DBUs x Serverless SQL price
 }
 
 # ---------- Connections ----------
@@ -377,26 +384,7 @@ def all_users(cons, platform, benchmark_id, run_number):
         for records in user_results
         for record in records
     ]
-# def test(platform):
-#     cons = [connect(platform) for _ in range(USERS)]
-#     con = cons[0]
-#     run(con, "SELECT COUNT(*) FROM accounts")      # wake the warehouse, not timed
-#     times = {"overnight_batch": [], "daily_update": [], "dashboards": []}
-#     for number in range(1, RUNS + 1):
-#         print(f"Run {number} of {RUNS}...")
-#         times["overnight_batch"].append(timed(lambda: run_all(con, BATCH)))
-#         times["daily_update"].append(timed(lambda: run_all(con, DAILY_UPDATE)))
-#         times["dashboards"].append(timed(lambda: all_users(cons)))
-#     print("Rows, total amount:", *run(con, "SELECT COUNT(*), SUM(amount) FROM transactions")[0])
 
-#     with open(f"results_{platform}.csv", "w", newline="") as f:
-#         out = csv.writer(f)
-#         out.writerow(["test", "seconds", "cost_usd"])
-#         for name, values in times.items():
-#             seconds = statistics.median(values)
-#             row = [name, round(seconds, 2), round(seconds / 3600 * HOURLY[platform], 4)]
-#             out.writerow(row)
-#             print(*row)
 
 
 # ---------- Execute and measure benchmark workloads ----------
