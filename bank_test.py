@@ -3,6 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dotenv import load_dotenv
 import kaleido  # for exporting plotly charts to PNG  
 from validation import validate_data  
+from contextlib import closing, ExitStack
 load_dotenv()
 # ---------- Settings: keep these the same for both platforms ----------
 DAYS = 100                  # days of bank history
@@ -11,7 +12,11 @@ ACCOUNTS = 200_000
 USERS = 10                  # dashboard users at the same time
 RUNS = 3                    # repeat everything and use the middle result
 
-
+# DAYS = 100
+# ROWS_PER_DAY = 1_000
+# ACCOUNTS = 200_000
+# USERS = 10
+# RUNS = 2
 
 
 
@@ -45,14 +50,30 @@ def connect(platform):
             "USE CATALOG workspace",
             "USE SCHEMA bank_bench",
             "SET use_cached_result = false"]
-    for statement in start:
-        con.cursor().execute(statement)
-    return con
+    try:
+        for statement in start:
+            cur = con.cursor()
 
+            try:
+                cur.execute(statement)
+            finally:
+                cur.close()
+
+        return con
+
+    except BaseException:
+        con.close()
+        raise
+
+# Execute SQL and release the cursor after use
 def run(con, query):
     cur = con.cursor()
-    cur.execute(query)
-    return cur.fetchall()
+
+    try:
+        cur.execute(query)
+        return cur.fetchall()
+    finally:
+        cur.close()
 
 # ---------- Fake bank data: same formulas, so same rows on both ----------
 def numbers(platform, n):
@@ -74,7 +95,10 @@ SELECT txn_id,
 FROM ({source}) s"""
 
 def setup(platform):
-    con = connect(platform)
+    with closing(connect(platform)) as con:
+        create_data(platform, con)
+
+def create_data(platform, con):
     print("Creating accounts...")
     run(con, f"""
 CREATE OR REPLACE TABLE accounts AS
@@ -274,9 +298,18 @@ def all_users(cons):
 
 # ---------- Execute and measure benchmark workloads ----------
 def test(platform):
-    cons = [connect(platform) for _ in range(USERS)]
-    con = cons[0]
+    with ExitStack() as stack:
+        cons = [
+            stack.enter_context(closing(connect(platform)))
+            for _ in range(USERS)
+        ]
 
+        return execute_benchmark(platform, cons)
+
+
+# Execute benchmark workloads and validation
+def execute_benchmark(platform, cons):
+    con = cons[0]
 
     # Calculate expected rows after the MERGE
     expected_rows = (
