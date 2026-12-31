@@ -1,6 +1,7 @@
 import csv, os, statistics, sys, time
 from concurrent.futures import ThreadPoolExecutor
 from dotenv import load_dotenv
+import kaleido  # for exporting plotly charts to PNG    
 load_dotenv()
 # ---------- Settings: keep these the same for both platforms ----------
 DAYS = 100                  # days of bank history
@@ -8,6 +9,10 @@ ROWS_PER_DAY = 1_000_000   # 100 days x 1 million = 100 million transactions
 ACCOUNTS = 200_000
 USERS = 10                  # dashboard users at the same time
 RUNS = 3                    # repeat everything and use the middle result
+
+
+
+
 
 # US list price per running hour. Change these to match your accounts.
 HOURLY = {
@@ -131,6 +136,87 @@ WHEN NOT MATCHED THEN INSERT
     VALUES (s.txn_id, s.account_id, s.txn_date, s.amount, s.txn_type, s.status,
             s.branch, s.account_type)"""]
 
+
+
+# ---------- Refresh balances after the daily MERGE ----------
+# Recalculate balances for affected accounts from the earliest
+# changed date, preserving historical running balances.
+
+REFRESH_BALANCES = ["""
+DELETE FROM daily_balance
+WHERE account_id IN (
+    SELECT DISTINCT account_id
+    FROM new_transactions
+)
+AND txn_date >= (
+    SELECT MIN(txn_date)
+    FROM new_transactions
+)
+""", """
+INSERT INTO daily_balance (
+    account_id,
+    branch,
+    txn_date,
+    day_total,
+    txn_count,
+    running_balance
+)
+WITH affected_accounts AS (
+    SELECT DISTINCT account_id
+    FROM new_transactions
+),
+daily_totals AS (
+    SELECT
+        t.account_id,
+        t.branch,
+        t.txn_date,
+        COUNT(*) AS txn_count,
+        SUM(
+            CASE
+                WHEN t.txn_type IN ('SALARY', 'TRANSFER_IN')
+                THEN t.amount
+                ELSE -t.amount
+            END
+        ) AS day_total
+    FROM transactions t
+    JOIN affected_accounts a
+        ON t.account_id = a.account_id
+    WHERE t.status = 'POSTED'
+    GROUP BY
+        t.account_id,
+        t.branch,
+        t.txn_date
+),
+recalculated_balances AS (
+    SELECT
+        account_id,
+        branch,
+        txn_date,
+        day_total,
+        txn_count,
+        SUM(day_total) OVER (
+            PARTITION BY account_id
+            ORDER BY txn_date
+            ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+        ) AS running_balance
+    FROM daily_totals
+)
+SELECT
+    account_id,
+    branch,
+    txn_date,
+    day_total,
+    txn_count,
+    running_balance
+FROM recalculated_balances
+WHERE txn_date >= (
+    SELECT MIN(txn_date)
+    FROM new_transactions
+)
+"""]
+
+
+
 # ---------- Test 3: dashboards ----------
 def dashboard(user):
     branch = ["Manchester", "Lagos", "Mumbai", "Sao Paulo", "Warsaw"][user % 5]
@@ -163,57 +249,177 @@ def all_users(cons):
     with ThreadPoolExecutor(len(cons)) as pool:
         list(pool.map(lambda u: run_all(cons[u], dashboard(u)), range(len(cons))))
 
+# def test(platform):
+#     cons = [connect(platform) for _ in range(USERS)]
+#     con = cons[0]
+#     run(con, "SELECT COUNT(*) FROM accounts")      # wake the warehouse, not timed
+#     times = {"overnight_batch": [], "daily_update": [], "dashboards": []}
+#     for number in range(1, RUNS + 1):
+#         print(f"Run {number} of {RUNS}...")
+#         times["overnight_batch"].append(timed(lambda: run_all(con, BATCH)))
+#         times["daily_update"].append(timed(lambda: run_all(con, DAILY_UPDATE)))
+#         times["dashboards"].append(timed(lambda: all_users(cons)))
+#     print("Rows, total amount:", *run(con, "SELECT COUNT(*), SUM(amount) FROM transactions")[0])
+
+#     with open(f"results_{platform}.csv", "w", newline="") as f:
+#         out = csv.writer(f)
+#         out.writerow(["test", "seconds", "cost_usd"])
+#         for name, values in times.items():
+#             seconds = statistics.median(values)
+#             row = [name, round(seconds, 2), round(seconds / 3600 * HOURLY[platform], 4)]
+#             out.writerow(row)
+#             print(*row)
+
+
+# ---------- Execute and measure benchmark workloads ----------
 def test(platform):
     cons = [connect(platform) for _ in range(USERS)]
     con = cons[0]
-    run(con, "SELECT COUNT(*) FROM accounts")      # wake the warehouse, not timed
-    times = {"overnight_batch": [], "daily_update": [], "dashboards": []}
+
+    # Wake the warehouse before measurement
+    run(con, "SELECT COUNT(*) FROM accounts")
+
+    times = {
+        "overnight_batch": [],
+        "daily_update": [],
+        "balance_refresh": [],
+        "dashboards": []
+    }
+
     for number in range(1, RUNS + 1):
         print(f"Run {number} of {RUNS}...")
-        times["overnight_batch"].append(timed(lambda: run_all(con, BATCH)))
-        times["daily_update"].append(timed(lambda: run_all(con, DAILY_UPDATE)))
-        times["dashboards"].append(timed(lambda: all_users(cons)))
-    print("Rows, total amount:", *run(con, "SELECT COUNT(*), SUM(amount) FROM transactions")[0])
+
+        # Rebuild the original transaction baseline
+        times["overnight_batch"].append(
+            timed(lambda: run_all(con, BATCH))
+        )
+
+        # Apply new and corrected transactions
+        times["daily_update"].append(
+            timed(lambda: run_all(con, DAILY_UPDATE))
+        )
+
+        # Refresh balances independently of MERGE timing
+        times["balance_refresh"].append(
+            timed(lambda: run_all(con, REFRESH_BALANCES))
+        )
+
+        # Run dashboards against refreshed data
+        times["dashboards"].append(
+            timed(lambda: all_users(cons))
+        )
+
+    print(
+        "Rows, total amount:",
+        *run(
+            con,
+            "SELECT COUNT(*), SUM(amount) FROM transactions"
+        )[0]
+    )
 
     with open(f"results_{platform}.csv", "w", newline="") as f:
         out = csv.writer(f)
         out.writerow(["test", "seconds", "cost_usd"])
+
         for name, values in times.items():
             seconds = statistics.median(values)
-            row = [name, round(seconds, 2), round(seconds / 3600 * HOURLY[platform], 4)]
+
+            row = [
+                name,
+                round(seconds, 2),
+                round(seconds / 3600 * HOURLY[platform], 4)
+            ]
+
             out.writerow(row)
             print(*row)
 
+
+
+
+# ---------- Compare results and export charts ----------
 def compare():
     import plotly.graph_objects as go
     from plotly.subplots import make_subplots
 
-    colours = {"snowflake": "#2a78d6", "databricks": "#eb6834"}
+    colours = {
+        "snowflake": "#2a78d6",
+        "databricks": "#eb6834"
+    }
+
     results = {}
+
+    # Read benchmark results
     for platform in colours:
         with open(f"results_{platform}.csv") as f:
-            results[platform] = {r["test"]: r for r in csv.DictReader(f)}
+            results[platform] = {
+                r["test"]: r for r in csv.DictReader(f)
+            }
 
     tests = list(results["snowflake"])
     names = [t.replace("_", " ").capitalize() for t in tests]
-    fig = make_subplots(rows=2, cols=len(tests), vertical_spacing=0.2, subplot_titles=
-                        [f"{n}: time" for n in names] + [f"{n}: estimated cost" for n in names])
-    for row, (column, label) in enumerate([("seconds", "%{y:.1f}s"),
-                                           ("cost_usd", "$%{y:.4f}")], start=1):
-        for col, test_name in enumerate(tests, start=1):
-            values = [float(results[p][test_name][column]) for p in colours]
-            fig.add_bar(x=[p.title() for p in colours], y=values, width=0.5,
-                        marker_color=list(colours.values()), texttemplate=label,
-                        textposition="outside", cliponaxis=False,
-                        hovertemplate="%{x}: " + label + "<extra></extra>",
-                        row=row, col=col)
-    fig.update_yaxes(visible=False, rangemode="tozero")
-    fig.update_layout(title="Snowflake vs Databricks: lower is better",
-                      template="plotly_white", showlegend=False, height=750,
-                      margin_t=120)
-    fig.write_html("comparison.html")
-    print("Saved comparison.html")
 
+    # Create time and cost comparison charts
+    fig = make_subplots(
+        rows=2,
+        cols=len(tests),
+        vertical_spacing=0.2,
+        subplot_titles=(
+            [f"{n}: time" for n in names]
+            + [f"{n}: estimated cost" for n in names]
+        )
+    )
+
+    for row, (column, label) in enumerate(
+        [("seconds", "%{y:.1f}s"),
+         ("cost_usd", "$%{y:.4f}")],
+        start=1
+    ):
+        for col, test_name in enumerate(tests, start=1):
+
+            values = [
+                float(results[p][test_name][column])
+                for p in colours
+            ]
+
+            fig.add_bar(
+                x=[p.title() for p in colours],
+                y=values,
+                width=0.5,
+                marker_color=list(colours.values()),
+                texttemplate=label,
+                textposition="outside",
+                cliponaxis=False,
+                hovertemplate="%{x}: " + label + "<extra></extra>",
+                row=row,
+                col=col
+            )
+
+    # Apply chart styling
+    fig.update_yaxes(
+        visible=False,
+        rangemode="tozero"
+    )
+
+    fig.update_layout(
+        title="Snowflake vs Databricks: lower is better",
+        template="plotly_white",
+        showlegend=False,
+        height=750,
+        margin_t=120
+    )
+
+    # Export interactive HTML chart
+    fig.write_html("comparison.html")
+
+    # Export high-resolution PNG for GitHub README
+    fig.write_image(
+        "results_chart.png",
+        width=1800,
+        height=900,
+        scale=2
+    )
+
+    print("Saved comparison.html and results_chart.png")
 if __name__ == "__main__":
     action = sys.argv[1]
     if action == "compare":
