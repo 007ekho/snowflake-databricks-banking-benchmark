@@ -143,3 +143,79 @@ def validate_data(con, expected_rows):
         "actual_total": actual_total,
         "invalid_running_balances": invalid_running_balances
     }
+
+
+
+# Verify Snowflake warehouse configuration before benchmarking
+def validate_snowflake_warehouse(con):
+
+    cursor = con.cursor()
+
+    try:
+        cursor.execute(
+            "SHOW WAREHOUSES LIKE 'BANK_WH_GEN2'"
+        )
+
+        columns = [
+            column[0].lower()
+            for column in cursor.description
+        ]
+
+        warehouses = [
+            dict(zip(columns, row))
+            for row in cursor.fetchall()
+        ]
+
+    finally:
+        cursor.close()
+
+    warehouse = next(
+        (
+            wh for wh in warehouses
+            if wh["name"] == "BANK_WH_GEN2"
+        ),
+        None
+    )
+
+    if warehouse is None:
+        raise ValueError("BANK_WH_GEN2 warehouse not found.")
+
+    expected = {
+        "type": "STANDARD",
+        "size": "X-Small",
+        "generation": "2",
+        "auto_suspend": "60"
+    }
+
+    print("\n--- Snowflake Warehouse Validation ---")
+
+    failures = []
+
+    for key, expected_value in expected.items():
+
+        actual_value = str(warehouse.get(key))
+
+        passed = (
+            actual_value.upper() == expected_value.upper()
+        )
+
+        print(
+            f"{key}: {actual_value} "
+            f"[{'PASS' if passed else 'FAIL'}]"
+        )
+
+        if not passed:
+            failures.append(
+                f"{key}: expected {expected_value}, "
+                f"received {actual_value}"
+            )
+
+    if failures:
+        raise ValueError(
+            "Warehouse configuration mismatch: "
+            + "; ".join(failures)
+        )
+
+    print("Warehouse configuration validation: PASS")
+
+    return warehouse

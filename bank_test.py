@@ -35,13 +35,20 @@ def connect(platform):
         con = snowflake.connector.connect(
             account=os.environ["SF_ACCOUNT"], user=os.environ["SF_USER"],
             private_key_file=os.environ["SF_KEY_FILE"], role="SYSADMIN")
+        # Explicitly provision Standard X-Small Gen2 compute
         start = [
-            """CREATE WAREHOUSE IF NOT EXISTS bank_wh WAREHOUSE_SIZE = 'XSMALL'
-               GENERATION = '2' AUTO_SUSPEND = 60 INITIALLY_SUSPENDED = TRUE""",
+            """CREATE WAREHOUSE IF NOT EXISTS bank_wh_gen2
+            WAREHOUSE_TYPE = 'STANDARD'
+            WAREHOUSE_SIZE = 'XSMALL'
+            GENERATION = '2'
+            AUTO_SUSPEND = 60
+            INITIALLY_SUSPENDED = TRUE""",
+
             "CREATE DATABASE IF NOT EXISTS bank_bench",
-            "USE WAREHOUSE bank_wh",
+            "USE WAREHOUSE bank_wh_gen2",
             "USE SCHEMA bank_bench.public",
-            "ALTER SESSION SET USE_CACHED_RESULT = FALSE"]
+            "ALTER SESSION SET USE_CACHED_RESULT = FALSE"
+        ]
     else:
         from databricks import sql
         con = sql.connect(

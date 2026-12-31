@@ -8,6 +8,8 @@ from uuid import uuid4
 
 from bank_test import connect, run, setup, test, compare, HOURLY
 from reporting import publish_results, save_statement_results
+from contextlib import closing
+from validation import validate_snowflake_warehouse
 
 
 PLATFORMS = ["snowflake", "databricks"]
@@ -64,6 +66,10 @@ def main():
     benchmark_id = str(uuid4())
 
     print(f"\nBenchmark ID: {benchmark_id}")
+
+    # Verify warehouse configuration before benchmarking
+    with closing(connect("snowflake")) as con:
+        validate_snowflake_warehouse(con)
 
     # Generate synthetic datasets
     for platform in PLATFORMS:
