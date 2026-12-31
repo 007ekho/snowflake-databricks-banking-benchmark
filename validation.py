@@ -1,5 +1,5 @@
-# Validate transaction integrity and balance accuracy
-# independently of benchmark execution timing.
+# Validate transaction integrity, financial reconciliation
+# and cumulative account balances.
 
 
 def validate_data(con, expected_rows):
@@ -17,10 +17,13 @@ def validate_data(con, expected_rows):
             ) AS latest_transaction_date,
             SUM(
                 CASE
-                    WHEN status <> 'POSTED' THEN 0
-                    WHEN txn_type IN ('SALARY', 'TRANSFER_IN')
-                    THEN amount
-                    ELSE -amount
+                    WHEN status = 'POSTED' THEN
+                        CASE
+                            WHEN txn_type IN ('SALARY', 'TRANSFER_IN')
+                            THEN amount
+                            ELSE -amount
+                        END
+                    ELSE 0
                 END
             ) AS expected_total
         FROM transactions
@@ -30,6 +33,27 @@ def validate_data(con, expected_rows):
             MAX(txn_date) AS latest_balance_date,
             SUM(day_total) AS actual_total
         FROM daily_balance
+    ),
+    balance_validation AS (
+        SELECT
+            account_id,
+            txn_date,
+            day_total,
+            running_balance,
+            LAG(running_balance, 1, 0) OVER (
+                PARTITION BY account_id
+                ORDER BY txn_date
+            ) AS previous_balance
+        FROM daily_balance
+    ),
+    running_balance_checks AS (
+        SELECT
+            COUNT(*) AS invalid_running_balances
+        FROM balance_validation
+        WHERE running_balance IS NULL
+           OR day_total IS NULL
+           OR previous_balance IS NULL
+           OR running_balance <> previous_balance + day_total
     )
     SELECT
         total_rows,
@@ -38,9 +62,11 @@ def validate_data(con, expected_rows):
         latest_transaction_date,
         latest_balance_date,
         expected_total,
-        actual_total
+        actual_total,
+        invalid_running_balances
     FROM transaction_checks
     CROSS JOIN balance_checks
+    CROSS JOIN running_balance_checks
     """
 
     cursor = con.cursor()
@@ -58,10 +84,11 @@ def validate_data(con, expected_rows):
         transaction_date,
         balance_date,
         expected_total,
-        actual_total
+        actual_total,
+        invalid_running_balances
     ) = result
 
-    # Normalise date and timestamp differences
+    # Normalise platform date formats
     transaction_date = (
         str(transaction_date)[:10] if transaction_date else None
     )
@@ -82,6 +109,9 @@ def validate_data(con, expected_rows):
             expected_total is not None
             and actual_total is not None
             and expected_total == actual_total
+        ),
+        "Running balance integrity": (
+            invalid_running_balances == 0
         )
     }
 
@@ -99,6 +129,7 @@ def validate_data(con, expected_rows):
     if failures:
         raise ValueError(
             "Validation failed: " + ", ".join(failures)
+            + f". Invalid running balances: {invalid_running_balances}"
         )
 
     # Return metrics for cross-platform comparison
@@ -109,5 +140,6 @@ def validate_data(con, expected_rows):
         "latest_transaction_date": transaction_date,
         "latest_balance_date": balance_date,
         "expected_total": expected_total,
-        "actual_total": actual_total
+        "actual_total": actual_total,
+        "invalid_running_balances": invalid_running_balances
     }
