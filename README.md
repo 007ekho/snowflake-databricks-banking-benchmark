@@ -37,7 +37,7 @@ The dashboard timer covers all 20 reports across ten concurrent connections. Eac
 |---|---|---|
 | Finish overnight processing earlier | Snowflake took 48% less median time and cost about 25% less per median batch. | Start with Snowflake and test month-end volume. |
 | Apply frequent transaction corrections | Databricks completed the MERGE faster in all five trials. | Start with Databricks and test corrections spread across older dates. |
-| Publish refreshed balances | Median MERGE plus refresh was 23.95 s on Snowflake and 30.07 s on Databricks. At an illustrative 32-second deadline, the respective pass counts were 3/5 and 5/5. | Agree the deadline and acceptable miss rate before selecting a platform. |
+| Publish refreshed balances | Median MERGE plus refresh was 23.96 s on Snowflake and 30.08 s on Databricks. At an illustrative 32-second deadline, the respective pass counts were 3/5 and 5/5. | Agree the deadline and acceptable miss rate before selecting a platform. |
 | Serve concurrent reports | Databricks finished the ten-user workload in 3.02 s versus 3.78 s. | Test the actual peak user count and measure per-user latency. |
 
 For one execution of each workload, Snowflake had the lower median estimated cost ($0.0706 versus $0.0732). Databricks had the lower mean ($0.0736 versus $0.0764). Two slower Snowflake updates changed the ranking. See the [five individual cycles, deadline sensitivity and workload mixes](docs/technical_findings.md#commercial-analysis).

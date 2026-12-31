@@ -82,7 +82,7 @@ Estimated cost = client elapsed seconds × hourly list rate ÷ 3,600. Summary co
 - Median is the third ordered observation in five trials. Sample standard deviation uses a denominator of four. Coefficient of variation (CV) is 100 × sample standard deviation ÷ mean.
 - Speed advantage is slower time ÷ faster time. Percentage saving is 100 × (higher value − lower value) ÷ higher value.
 - Sum paired workload durations within each iteration before calculating a combined median. For repeated-workload scenarios multiply workload means by assumed frequencies, then apply the hourly rate.
-- Use the full-precision CSVs for recalculation. The analysis in this documentation uses the printed workload times rounded to hundredths and the supplied statement records. Last-digit differences are possible.
+- Calculate totals within each run using full-precision seconds from the raw CSVs. Round only for display. Displayed components can differ from their displayed total by a hundredth of a second.
 - Five observations in a fixed order do not establish tail latency, statistical significance, independence or SLA guarantees. No ingestion, resilience, streaming, security or regulatory assessment was performed.
 
 ## Implementation map

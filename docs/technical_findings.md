@@ -4,35 +4,35 @@
 
 **The decision depends on the business deadline.** Databricks won the transaction MERGE in all five runs. When the bank also needed current balances, Snowflake delivered the lower median time. Databricks had the narrower range. The same distinction matters for cost planning.
 
-The full-scale benchmark ran on AWS Ireland on 31 December 2026. The workload tables below reproduce the terminal output in seconds. Operator investigations use selected statements from the same experiment. Earlier diagnostic runs are identified separately.
+The full-scale benchmark ran on AWS Ireland on 31 December 2026. The workload tables below use full-precision CSV durations and round only for display. Operator investigations use selected statements from the same experiment. Earlier diagnostic runs are identified separately.
 
 ## Five-run evidence
 
 | Platform | Run | Batch | MERGE | Refresh | Reports | MERGE + refresh | Four workloads |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Snowflake | 1 | 21.20 | 15.16 | 7.67 | 3.78 | 22.83 | 47.81 |
-| Snowflake | 2 | 20.17 | 16.76 | 7.19 | 4.12 | 23.95 | 48.24 |
-| Snowflake | 3 | 19.93 | 30.03 | 7.61 | 3.67 | 37.64 | 61.24 |
+| Snowflake | 1 | 21.20 | 15.16 | 7.67 | 3.78 | 22.84 | 47.82 |
+| Snowflake | 2 | 20.17 | 16.76 | 7.19 | 4.12 | 23.96 | 48.24 |
+| Snowflake | 3 | 19.93 | 30.03 | 7.61 | 3.67 | 37.63 | 61.23 |
 | Snowflake | 4 | 20.09 | 24.26 | 8.33 | 3.80 | 32.59 | 56.48 |
-| Snowflake | 5 | 20.60 | 14.63 | 8.40 | 3.72 | 23.03 | 47.35 |
+| Snowflake | 5 | 20.60 | 14.63 | 8.40 | 3.72 | 23.03 | 47.34 |
 | Databricks | 1 | 40.10 | 5.43 | 26.31 | 3.15 | 31.74 | 74.99 |
-| Databricks | 2 | 38.90 | 4.43 | 25.93 | 3.09 | 30.36 | 72.35 |
-| Databricks | 3 | 38.71 | 4.35 | 25.68 | 3.01 | 30.03 | 71.75 |
-| Databricks | 4 | 38.81 | 4.12 | 25.95 | 2.93 | 30.07 | 71.81 |
-| Databricks | 5 | 40.27 | 4.39 | 25.46 | 3.02 | 29.85 | 73.14 |
+| Databricks | 2 | 38.90 | 4.43 | 25.93 | 3.09 | 30.37 | 72.35 |
+| Databricks | 3 | 38.71 | 4.35 | 25.68 | 3.01 | 30.03 | 71.74 |
+| Databricks | 4 | 38.81 | 4.12 | 25.95 | 2.93 | 30.08 | 71.82 |
+| Databricks | 5 | 40.27 | 4.39 | 25.46 | 3.02 | 29.84 | 73.13 |
 
 ## Consistency
 
 | Workload | Platform | Median s | Mean s | Min–max s | Sample SD s | CV |
 |---|---|---:|---:|---:|---:|---:|
 | Batch | Snowflake | 20.17 | 20.40 | 19.93–21.20 | 0.51 | 2.51% |
-| Batch | Databricks | 38.90 | 39.36 | 38.71–40.27 | 0.76 | 1.93% |
-| MERGE | Snowflake | 16.76 | 20.17 | 14.63–30.03 | 6.73 | 33.39% |
-| MERGE | Databricks | 4.39 | 4.54 | 4.12–5.43 | 0.51 | 11.22% |
-| Refresh | Snowflake | 7.67 | 7.84 | 7.19–8.40 | 0.51 | 6.56% |
-| Refresh | Databricks | 25.93 | 25.87 | 25.46–26.31 | 0.32 | 1.23% |
-| Reports | Snowflake | 3.78 | 3.82 | 3.67–4.12 | 0.18 | 4.62% |
-| Reports | Databricks | 3.02 | 3.04 | 2.93–3.15 | 0.08 | 2.75% |
+| Batch | Databricks | 38.90 | 39.35 | 38.71–40.27 | 0.76 | 1.93% |
+| MERGE | Snowflake | 16.76 | 20.17 | 14.63–30.03 | 6.73 | 33.38% |
+| MERGE | Databricks | 4.39 | 4.55 | 4.12–5.43 | 0.51 | 11.20% |
+| Refresh | Snowflake | 7.67 | 7.84 | 7.19–8.40 | 0.51 | 6.55% |
+| Refresh | Databricks | 25.93 | 25.87 | 25.46–26.31 | 0.32 | 1.25% |
+| Reports | Snowflake | 3.78 | 3.82 | 3.67–4.12 | 0.18 | 4.61% |
+| Reports | Databricks | 3.02 | 3.04 | 2.93–3.15 | 0.08 | 2.65% |
 
 Databricks had lower relative variation in all four workloads. For batch processing Snowflake had the smaller absolute standard deviation. Which measure matters depends on whether a team budgets variation in seconds or as a proportion of duration.
 
@@ -111,8 +111,8 @@ At $5.265/hour versus $3.64/hour, Snowflake reaches cost parity at approximately
 
 | Workload | Snowflake break-even s at Databricks median | Snowflake observed median s | Mean cost SF / DBX in USD | Lower median cost |
 |---|---:|---:|---:|---|
-| Batch | 26.89 | 20.17 | 0.02983 / 0.03980 | Snowflake, 25.0% |
-| MERGE | 3.04 | 16.76 | 0.02950 / 0.00459 | Databricks, 81.9% |
+| Batch | 26.89 | 20.17 | 0.02983 / 0.03979 | Snowflake, 25.0% |
+| MERGE | 3.03 | 16.76 | 0.02950 / 0.00460 | Databricks, 81.9% |
 | Refresh | 17.93 | 7.67 | 0.01147 / 0.02615 | Snowflake, 57.2% |
 | Reports | 2.09 | 3.78 | 0.00558 / 0.00307 | Databricks, 44.8% |
 
@@ -128,15 +128,15 @@ For one of each workload, the median favours Snowflake and the mean favours Data
 
 ### When the bank needs current balances
 
-For paired MERGE and refresh times, Snowflake had a 20.4% shorter median. Databricks had a 13.2% lower median cost and about 24.9% lower mean cost.
+For paired MERGE and refresh times, Snowflake had a 20.3% shorter median. Databricks had a 13.2% lower median cost and about 24.9% lower mean cost.
 
 | Measure | Snowflake | Databricks |
 |---|---:|---:|
-| Median time | 23.95 s | 30.07 s |
+| Median time | 23.96 s | 30.08 s |
 | Mean time | 28.01 s | 30.41 s |
 | Median cost | $0.0350 | $0.0304 |
 | Mean cost | $0.0410 | $0.0307 |
-| CV | 24.07% | 2.52% |
+| CV | 24.06% | 2.53% |
 
 | Illustrative deadline | Snowflake passes | Databricks passes |
 |---|---:|---:|
