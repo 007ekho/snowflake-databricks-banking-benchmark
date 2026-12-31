@@ -5,6 +5,7 @@ import kaleido  # for exporting plotly charts to PNG
 from validation import validate_data  
 from contextlib import closing, ExitStack
 from datetime import datetime, timezone
+from statement_metrics import measure_statement 
 load_dotenv()
 # ---------- Settings: keep these the same for both platforms ----------
 DAYS = 100                  # days of bank history
@@ -261,17 +262,41 @@ GROUP BY account_id
 ORDER BY lowest_balance, account_id
 LIMIT 20"""]
 
+
+
+# Human-readable names for individual SQL statements
+STATEMENT_NAMES = {
+    "overnight_batch": [
+        "transaction_enrichment",
+        "daily_balance_calculation"
+    ],
+    "daily_update": [
+        "merge_transactions"
+    ],
+    "balance_refresh": [
+        "delete_outdated_balances",
+        "insert_recalculated_balances"
+    ],
+    "dashboards": [
+        "branch_transaction_report",
+        "lowest_balance_report"
+    ]
+}
+
 # ---------- Run, time and compare ----------
 # Capture execution timestamp, duration and estimated cost
+# Measure workload duration and retain individual SQL metrics
 def timed(work, platform, workload, run_number, benchmark_id):
 
     timestamp = datetime.now(timezone.utc).isoformat()
 
     start = time.perf_counter()
-    work()
+
+    statement_records = work()
+
     seconds = time.perf_counter() - start
 
-    return {
+    workload_record = {
         "benchmark_id": benchmark_id,
         "platform": platform,
         "run_number": run_number,
@@ -281,14 +306,70 @@ def timed(work, platform, workload, run_number, benchmark_id):
         "cost_usd": round(seconds / 3600 * HOURLY[platform], 8),
         "validation_status": "PENDING"
     }
-def run_all(con, queries):
-    for query in queries:
-        run(con, query)
 
-def all_users(cons):
-    with ThreadPoolExecutor(len(cons)) as pool:
-        list(pool.map(lambda u: run_all(cons[u], dashboard(u)), range(len(cons))))
+    return workload_record, statement_records
+# Execute and measure individual SQL statements
+def run_all(
+    con,
+    queries,
+    platform,
+    benchmark_id,
+    run_number,
+    workload,
+    user_id=None
+):
+    records = []
 
+    names = STATEMENT_NAMES[workload]
+
+    if len(queries) != len(names):
+        raise ValueError(
+            f"Statement count mismatch for {workload}"
+        )
+
+    for query, name in zip(queries, names):
+
+        record = measure_statement(
+            con=con,
+            query=query,
+            platform=platform,
+            benchmark_id=benchmark_id,
+            run_number=run_number,
+            workload=workload,
+            statement_name=name,
+            user_id=user_id
+        )
+
+        records.append(record)
+
+    return records
+
+# Execute concurrent dashboards and collect statement metrics
+def all_users(cons, platform, benchmark_id, run_number):
+
+    def run_user(user_id):
+        return run_all(
+            con=cons[user_id],
+            queries=dashboard(user_id),
+            platform=platform,
+            benchmark_id=benchmark_id,
+            run_number=run_number,
+            workload="dashboards",
+            user_id=user_id
+        )
+
+    with ThreadPoolExecutor(max_workers=len(cons)) as pool:
+
+        user_results = list(
+            pool.map(run_user, range(len(cons)))
+        )
+
+    # Combine individual user execution records
+    return [
+        record
+        for records in user_results
+        for record in records
+    ]
 # def test(platform):
 #     cons = [connect(platform) for _ in range(USERS)]
 #     con = cons[0]
@@ -323,7 +404,7 @@ def test(platform, benchmark_id):
         return execute_benchmark(platform, cons, benchmark_id)
 
 
-# Execute workloads and retain individual results
+# Execute workloads and capture statement-level metrics
 def execute_benchmark(platform, cons, benchmark_id):
 
     con = cons[0]
@@ -337,6 +418,7 @@ def execute_benchmark(platform, cons, benchmark_id):
 
     validation_results = []
     raw_results = []
+    statement_results = []
 
     # Wake the warehouse outside benchmark timing
     run(con, "SELECT COUNT(*) FROM accounts")
@@ -345,20 +427,44 @@ def execute_benchmark(platform, cons, benchmark_id):
 
         print(f"Run {number} of {RUNS}...")
 
-        # Define workloads in execution order
+        # Define benchmark workloads
         workloads = [
-            ("overnight_batch", lambda: run_all(con, BATCH)),
-            ("daily_update", lambda: run_all(con, DAILY_UPDATE)),
-            ("balance_refresh", lambda: run_all(con, REFRESH_BALANCES)),
-            ("dashboards", lambda: all_users(cons))
+            (
+                "overnight_batch",
+                lambda: run_all(
+                    con, BATCH, platform,
+                    benchmark_id, number, "overnight_batch"
+                )
+            ),
+            (
+                "daily_update",
+                lambda: run_all(
+                    con, DAILY_UPDATE, platform,
+                    benchmark_id, number, "daily_update"
+                )
+            ),
+            (
+                "balance_refresh",
+                lambda: run_all(
+                    con, REFRESH_BALANCES, platform,
+                    benchmark_id, number, "balance_refresh"
+                )
+            ),
+            (
+                "dashboards",
+                lambda: all_users(
+                    cons, platform, benchmark_id, number
+                )
+            )
         ]
 
         iteration_results = []
+        iteration_statements = []
 
-        # Capture each workload independently
+        # Capture workload and individual statement timings
         for name, work in workloads:
 
-            record = timed(
+            record, statements = timed(
                 work,
                 platform,
                 name,
@@ -367,9 +473,11 @@ def execute_benchmark(platform, cons, benchmark_id):
             )
 
             iteration_results.append(record)
+            iteration_statements.extend(statements)
 
             print(
-                f"{name}: {record['seconds']:.2f}s"
+                f"{name}: {record['seconds']:.2f}s "
+                f"({len(statements)} statements)"
             )
 
         # Validate outside benchmark timing
@@ -377,15 +485,20 @@ def execute_benchmark(platform, cons, benchmark_id):
 
         validation_results.append(validation)
 
-        # Mark locally validated executions
+        # Mark locally validated records
         for record in iteration_results:
             record["validation_status"] = "PASS"
 
+        for statement in iteration_statements:
+            statement["validation_status"] = "PASS"
+
         raw_results.extend(iteration_results)
+        statement_results.extend(iteration_statements)
 
     return {
         "validation": validation_results,
-        "raw_results": raw_results
+        "raw_results": raw_results,
+        "statement_results": statement_results
     }
 
 

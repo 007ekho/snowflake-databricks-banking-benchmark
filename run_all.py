@@ -7,7 +7,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from bank_test import connect, run, setup, test, compare, HOURLY
-from reporting import publish_results
+from reporting import publish_results, save_statement_results
 
 
 PLATFORMS = ["snowflake", "databricks"]
@@ -106,6 +106,12 @@ def main():
             platform,
             results[platform]["raw_results"],
             HOURLY[platform]
+        )
+
+                # Export individual SQL statement metrics
+        save_statement_results(
+            platform,
+            results[platform]["statement_results"]
         )
 
     # Generate comparison charts

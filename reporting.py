@@ -80,3 +80,43 @@ def publish_results(platform, records, hourly_rate):
 
     save_raw_results(platform, records)
     save_summary_results(platform, records, hourly_rate)
+
+
+
+
+# Export individual SQL statement execution metrics
+def save_statement_results(platform, records):
+
+    filename = f"statement_results_{platform}.csv"
+
+    fields = [
+        "benchmark_id",
+        "platform",
+        "run_number",
+        "workload",
+        "statement_name",
+        "user_id",
+        "execution_timestamp",
+        "seconds",
+        "query_id",
+        "validation_status"
+    ]
+
+    # Prevent invalid or empty results from being published
+    if not records:
+        raise ValueError("No statement results available.")
+
+    if any(
+        record["validation_status"] != "PASS"
+        for record in records
+    ):
+        raise ValueError(
+            f"Cannot publish invalid {platform} statement results."
+        )
+
+    with open(filename, "w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=fields)
+        writer.writeheader()
+        writer.writerows(records)
+
+    print(f"Saved {filename}")
