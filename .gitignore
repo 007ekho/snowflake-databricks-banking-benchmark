@@ -14,3 +14,11 @@ rsa_key.pub
 !.env.example
 !rsa_key.p8.example
 !rsa_key.pub.example
+
+
+
+# Local benchmark execution logs
+*.log
+
+# Preliminary benchmark experiments
+results/preliminary/
