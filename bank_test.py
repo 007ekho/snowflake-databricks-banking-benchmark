@@ -1,7 +1,8 @@
 import csv, os, statistics, sys, time
 from concurrent.futures import ThreadPoolExecutor
 from dotenv import load_dotenv
-import kaleido  # for exporting plotly charts to PNG    
+import kaleido  # for exporting plotly charts to PNG  
+from validation import validate_data  
 load_dotenv()
 # ---------- Settings: keep these the same for both platforms ----------
 DAYS = 100                  # days of bank history
@@ -276,6 +277,16 @@ def test(platform):
     cons = [connect(platform) for _ in range(USERS)]
     con = cons[0]
 
+
+    # Calculate expected rows after the MERGE
+    expected_rows = (
+    DAYS * ROWS_PER_DAY
+    + ROWS_PER_DAY
+    - ROWS_PER_DAY // 10
+    )
+
+    validation_results = []
+
     # Wake the warehouse before measurement
     run(con, "SELECT COUNT(*) FROM accounts")
 
@@ -309,6 +320,11 @@ def test(platform):
             timed(lambda: all_users(cons))
         )
 
+        validation_results.append(
+            validate_data(con, expected_rows
+                          )
+)
+
     print(
         "Rows, total amount:",
         *run(
@@ -332,6 +348,7 @@ def test(platform):
 
             out.writerow(row)
             print(*row)
+    return validation_results
 
 
 
